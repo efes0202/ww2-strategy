@@ -62,6 +62,7 @@ function startPlacement(level, keep) {
   $('menu').classList.add('hidden'); $('result').classList.add('hidden'); $('hud').classList.remove('hidden');
   $('palette').classList.remove('hidden'); $('actions').classList.remove('hidden'); $('battleBar').classList.add('hidden');
   $('timer').classList.add('hidden'); $('captureWrap').classList.add('hidden'); $('budget').classList.remove('hidden');
+  $('intelBox').classList.remove('open');
   $('lvTitle').textContent = `${level.id}. ${level.name}`;
   $('lvGoal').textContent = level.brief;
   view.buildLevel(level);
@@ -308,6 +309,7 @@ function startBattle() {
   P.card = null; P.sel = null;
   $('panel').classList.add('hidden'); $('palette').classList.add('hidden'); $('actions').classList.add('hidden');
   $('battleBar').classList.remove('hidden'); $('timer').classList.remove('hidden'); $('captureWrap').classList.remove('hidden'); $('budget').classList.add('hidden');
+  $('intelBox').classList.add('open');
   $('intelBox').innerHTML = `<b>Battle!</b> No more orders now — watch how your plan works out.`;
   view.setOverlays(lv, false);
   for (const g of G.meshes.values()) view.unitLayer.remove(g);
