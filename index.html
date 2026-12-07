@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Blockfront '44 — WW2 strategy (test)</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 fill=%22%235d6b31%22/%3E%3Crect x=%224%22 y=%223%22 width=%228%22 height=%223%22 fill=%22%2348552a%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div id="menu" class="screen">
+  <div class="menu-box">
+    <h1>Blockfront <span>'44</span></h1>
+    <p class="sub">Place your blocky troops. Then watch the battle — no more orders once it starts.</p>
+    <div id="levelList"></div>
+    <p class="small">Test version · progress is saved in this browser · <a href="#" id="resetProgress">reset progress</a></p>
+  </div>
+</div>
+
+<div id="hud" class="hidden">
+  <div id="topbar">
+    <button id="btnMenu" class="ghost" title="Back to levels">☰</button>
+    <div id="lvTitle"></div>
+    <div id="lvGoal"></div>
+    <div id="topRight">
+      <div id="budget"></div>
+      <div id="timer" class="hidden"></div>
+    </div>
+  </div>
+  <div id="captureWrap" class="hidden"><div id="captureLabel"></div><div id="captureBar"><div></div></div></div>
+  <div id="intelBox"></div>
+
+  <div id="panel" class="hidden"></div>
+
+  <div id="bottom">
+    <div id="palette"></div>
+    <div id="actions">
+      <button id="btnClear" class="ghost">Clear all</button>
+      <button id="btnStart" class="primary">▶ Start battle</button>
+    </div>
+    <div id="battleBar" class="hidden">
+      <button data-speed="0" class="ghost">⏸</button>
+      <button data-speed="1" class="ghost sel">1×</button>
+      <button data-speed="2" class="ghost">2×</button>
+      <button data-speed="4" class="ghost">4×</button>
+      <button data-speed="8" class="ghost">8×</button>
+      <span id="forces"></span>
+      <button id="btnAbort" class="ghost">Restart</button>
+    </div>
+  </div>
+  <div id="hoverInfo"></div>
+  <div id="tutorial" class="hidden"><div id="tutText"></div><div class="tut-btns"><button id="tutSkip" class="ghost">Skip</button><button id="tutNext" class="primary">Next</button></div></div>
+  <div id="toast"></div>
+</div>
+
+<div id="result" class="screen hidden">
+  <div class="menu-box">
+    <h2 id="resTitle"></h2>
+    <div id="resStars"></div>
+    <p id="resReason"></p>
+    <div id="resStats"></div>
+    <div class="res-btns">
+      <button id="resRetry" class="ghost">↻ Retry (keep placement)</button>
+      <button id="resMenu" class="ghost">Levels</button>
+      <button id="resNext" class="primary">Next level ▶</button>
+    </div>
+  </div>
+</div>
+
+<div id="loading">Loading…</div>
+<script type="module" src="js/game.js"></script>
+</body>
+</html>
