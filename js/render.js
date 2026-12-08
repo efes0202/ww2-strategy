@@ -52,6 +52,7 @@ export class View {
     this.scene.add(sun, sun.target);
     this.world = new THREE.Group(); this.scene.add(this.world);
     this.overlay = new THREE.Group(); this.scene.add(this.overlay);
+    this.routes = new THREE.Group(); this.scene.add(this.routes);
     this.unitLayer = new THREE.Group(); this.scene.add(this.unitLayer);
     this.fx = new THREE.Group(); this.scene.add(this.fx);
     this.effects = [];
@@ -71,7 +72,7 @@ export class View {
   }
 
   buildLevel(level) {
-    for (const g of [this.world, this.overlay, this.unitLayer, this.fx]) g.clear();
+    for (const g of [this.world, this.overlay, this.routes, this.unitLayer, this.fx]) g.clear();
     this.effects = [];
     this.level = level;
     const W = level.w, H = level.h;
@@ -184,6 +185,11 @@ export class View {
   }
   setFlagColor(hex) { if (this.flagCloth) this.flagCloth.material = mat(hex); }
 
+  project(x, y, z) {
+    const v = new THREE.Vector3(x, y, z);
+    v.project(this.camera);
+    return [(v.x + 1) / 2 * window.innerWidth, (1 - v.y) / 2 * window.innerHeight];
+  }
   pickTile(clientX, clientY) {
     const v = new THREE.Vector2((clientX / window.innerWidth) * 2 - 1, -(clientY / window.innerHeight) * 2 + 1);
     this.raycaster.setFromCamera(v, this.camera);
@@ -368,12 +374,48 @@ export class View {
     s.scale.set(2, 0.5, 1); s.position.y = 1.6; s.renderOrder = 20;
     return s;
   }
-  pathLine(points, color) {
-    const g = new THREE.BufferGeometry().setFromPoints(points.map(([x, z]) => new THREE.Vector3(x, this.surface(this.level, x, z) + 0.15, z)));
-    const l = new THREE.Line(g, new THREE.LineDashedMaterial({ color, dashSize: 0.3, gapSize: 0.2 }));
+  clearRoutes() {
+    this.routes.traverse(o => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material && !o.material.userData?.shared) o.material.dispose();
+    });
+    this.routes.clear();
+  }
+  pathLine(points, color, parent = this.overlay) {
+    if (!points || points.length < 2) return null;
+    const g = new THREE.BufferGeometry().setFromPoints(points.map(([x, z]) => new THREE.Vector3(x, this.surface(this.level, x, z) + 0.18, z)));
+    const l = new THREE.Line(g, new THREE.LineDashedMaterial({ color, dashSize: 0.35, gapSize: 0.18 }));
     l.computeLineDistances();
-    this.overlay.add(l);
+    parent.add(l);
     return l;
+  }
+  groundDisc(x, z, r, color, opacity) {
+    const m = new THREE.Mesh(new THREE.CircleGeometry(r, 28), new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide }));
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, this.surface(this.level, x, z) + 0.12, z);
+    m.renderOrder = 3;
+    this.routes.add(m);
+    return m;
+  }
+  waypointDot(x, z, color, parent = this.routes) {
+    const m = new THREE.Mesh(new THREE.CircleGeometry(0.16, 12), new THREE.MeshBasicMaterial({ color, depthWrite: false, transparent: true, opacity: 0.95 }));
+    m.rotation.x = -Math.PI / 2;
+    m.position.set(x, this.surface(this.level, x, z) + 0.2, z);
+    m.renderOrder = 4;
+    parent.add(m);
+    return m;
+  }
+  setBadge(g, text, color) {
+    const u = g.userData;
+    if (u.badgeText === text) return;
+    u.badgeText = text;
+    if (u.badge) { g.remove(u.badge); u.badge.material.map?.dispose(); u.badge.material.dispose(); u.badge = null; }
+    if (!text) return;
+    const s = this.textSprite(text, color);
+    s.scale.set(1.5, 0.38, 1);
+    s.position.y = u.type === 'tank' ? 1.28 : 1.18;
+    g.add(s);
+    u.badge = s;
   }
   updateEffects(dt) {
     for (let i = this.effects.length - 1; i >= 0; i--) {

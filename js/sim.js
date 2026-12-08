@@ -1,5 +1,5 @@
 // Battle simulation. Pure logic (no DOM / Three.js) so it runs headless in Node for balancing.
-import { TERRAIN, UNITS } from './data.js';
+import { TERRAIN, UNITS, SMOKE } from './data.js';
 
 export function mulberry32(a) {
   return function () {
@@ -45,14 +45,28 @@ function moveCost(map, vehicle, tx, ty) {
   return vehicle ? t.veh : t.inf;
 }
 
-export function findPath(map, vehicle, sx, sy, gx, gy) {
+function stepCost(map, vehicle, tx, ty, opts, isGoal) {
+  const c = tileAt(map, tx, ty);
+  if (c == null) return Infinity;
+  const t = terr(c);
+  if (t.garrison) {
+    if (opts.allowGarrison && isGoal && !vehicle) return 1.3;
+    return Infinity;
+  }
+  let cost = vehicle ? t.veh : t.inf;
+  if (!isFinite(cost)) return Infinity;
+  if (opts.preferCover && t.cover >= 0.3) cost *= 0.72;
+  return cost;
+}
+
+export function findPath(map, vehicle, sx, sy, gx, gy, opts = {}) {
   const w = map.w, h = map.h, N = w * h;
   sx = Math.floor(sx); sy = Math.floor(sy); gx = Math.floor(gx); gy = Math.floor(gy);
-  if (!isFinite(moveCost(map, vehicle, gx, gy))) {
+  if (!isFinite(stepCost(map, vehicle, gx, gy, opts, true))) {
     // nearest walkable tile to the goal
     let best = null, bd = 1e9;
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      if (!isFinite(moveCost(map, vehicle, x, y))) continue;
+      if (!isFinite(stepCost(map, vehicle, x, y, opts, false))) continue;
       const d = (x - gx) ** 2 + (y - gy) ** 2;
       if (d < bd) { bd = d; best = [x, y]; }
     }
@@ -78,10 +92,11 @@ export function findPath(map, vehicle, sx, sy, gx, gy) {
       if (!dx && !dy) continue;
       const nx = x + dx, ny = y + dy;
       if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-      let c = moveCost(map, vehicle, nx, ny);
+      const goalStep = nx === gx && ny === gy;
+      let c = stepCost(map, vehicle, nx, ny, opts, goalStep);
       if (!isFinite(c)) continue;
       if (dx && dy) { // no corner cutting
-        if (!isFinite(moveCost(map, vehicle, x + dx, y)) || !isFinite(moveCost(map, vehicle, x, y + dy))) continue;
+        if (!isFinite(stepCost(map, vehicle, x + dx, y, opts, false)) || !isFinite(stepCost(map, vehicle, x, y + dy, opts, false))) continue;
         c *= 1.414;
       }
       const j = ny * w + nx;
@@ -132,6 +147,9 @@ function makeUnit(st, side, type, x, y, order, extra = {}) {
     lastFired: -99, supp: 0, alive: true, facing: side === 'player' ? 0 : Math.PI, moving: false,
     waypoint: extra.waypoint || null, delay: extra.delay || 0, counter: extra.counter || 0,
     triggered: false, triggerDist: extra.triggerDist || 3.5, zoneSpot: null, kills: 0, startX: x, startY: y,
+    route: extra.route ? extra.route.map(p => [p[0], p[1]]) : null,
+    hideSpot: null, retreatSpot: null, regroupAt: extra.regroupAt ? [extra.regroupAt[0], extra.regroupAt[1]] : null,
+    hiding: false, pinned: false, brokenUntil: 0, savedOrder: null, breakReady: 0,
   };
   st.units.push(u);
   return u;
@@ -183,8 +201,9 @@ export function createBattle(level, setup, seed) {
     strikes: [], result: null, capture: 0, attacker: level.mode === 'defend' ? 'enemy' : 'player',
     spotted: { player: new Set(), enemy: new Set() }, spotTimer: 0, acc: 0, pending: [],
     stats: { player: { lost: 0, kills: 0 }, enemy: { lost: 0, kills: 0 } },
+    smokes: [], smokeCharges: SMOKE.charges,
   };
-  for (const p of setup.units) makeUnit(st, 'player', p.type, p.x, p.y, p.order);
+  for (const p of setup.units) makeUnit(st, 'player', p.type, p.x, p.y, p.order, { waypoint: p.waypoint, route: p.route, regroupAt: p.regroupAt });
   for (const s of setup.strikes || []) st.strikes.push({ side: 'player', x: s.x, y: s.y, t: s.time, kind: 'air', stage: 0 });
   const dep = deployEnemies(level, seed);
   st.planName = dep.planName;
@@ -202,10 +221,35 @@ function valueOf(st, side) {
 }
 
 // ---------- spotting ----------
+function inSmoke(st, x, y) {
+  for (const s of st.smokes) {
+    if (st.t > s.until) continue;
+    if (Math.hypot(x - s.x, y - s.y) <= s.r) return true;
+  }
+  return false;
+}
+function distToSeg(px, py, ax, ay, bx, by) {
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (len2 < 1e-6) return Math.hypot(px - ax, py - ay);
+  let t = ((px - ax) * dx + (py - ay) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
+function smokeBlocks(st, ax, ay, bx, by) {
+  for (const s of st.smokes) {
+    if (st.t > s.until) continue;
+    const da = Math.hypot(ax - s.x, ay - s.y), db = Math.hypot(bx - s.x, by - s.y);
+    if (da <= s.r && db <= s.r && Math.hypot(ax - bx, ay - by) < 2.2) continue;
+    if (distToSeg(s.x, s.y, ax, ay, bx, by) <= s.r * 0.85) return true;
+  }
+  return false;
+}
 function concealed(st, u) {
   const t = terr(tileAt(st.map, u.x, u.y));
   const quiet = st.t - u.lastFired > (u.def.stealth ? 1.2 : 2.5);
   if (!quiet) return false;
+  if (u.hiding || inSmoke(st, u.x, u.y)) return true;
   return !!t.conceal || u.order === 'ambush' && !u.triggered || !!u.def.stealth;
 }
 export function spotRange(st, observer, target) {
@@ -224,6 +268,7 @@ export function spotRange(st, observer, target) {
 function canSee(st, a, b) {
   const d = Math.hypot(a.x - b.x, a.y - b.y);
   if (d > spotRange(st, a, b)) return false;
+  if (smokeBlocks(st, a.x, a.y, b.x, b.y)) return false;
   return hasLOS(st.map, a.x, a.y, eyeHeight(st.map, a), b.x, b.y, eyeHeight(st.map, b));
 }
 function updateSpotting(st) {
@@ -279,7 +324,7 @@ function effRange(st, u) {
 function damage(st, shooter, target, amount) {
   if (!target.alive) return;
   target.hp -= amount;
-  if (target.order === 'ambush') target.triggered = true;
+    if (target.order === 'ambush' || target.order === 'hide') target.triggered = true;
   if (target.hp <= 0) {
     target.hp = 0; target.alive = false;
     st.events.push({ type: 'death', id: target.id, x: target.x, y: target.y });
@@ -324,7 +369,7 @@ function pickTarget(st, u) {
     const d = Math.hypot(e.x - u.x, e.y - u.y);
     if (d > er) continue;
     if (u.def.indirect) { if (d < u.def.minRange) continue; }
-    else if (!hasLOS(st.map, u.x, u.y, eye, e.x, e.y, eyeHeight(st.map, e))) continue;
+    else if (smokeBlocks(st, u.x, u.y, e.x, e.y) || !hasLOS(st.map, u.x, u.y, eye, e.x, e.y, eyeHeight(st.map, e))) continue;
     const s = targetScore(st, u, e, d);
     if (s > bs) { bs = s; best = e; }
   }
@@ -357,7 +402,7 @@ function fire(st, u, e) {
   st.events.push({ type: 'shot', from: u.id, to: e.id, x0: u.x, y0: u.y, x1, y1, hit, kind });
   if (u.def.suppress && !e.def.armored) e.supp = Math.min(1, e.supp + u.def.suppress);
   else if (!e.def.armored) e.supp = Math.min(1, e.supp + 0.03);
-  if (e.order === 'ambush') e.triggered = true;
+  if (e.order === 'ambush' || e.order === 'hide') e.triggered = true;
   if (hit) {
     const base = e.def.armored ? u.def.dmgArm : u.def.dmgInf;
     let dmg = base * (0.8 + 0.4 * st.rng());
@@ -370,11 +415,171 @@ function fire(st, u, e) {
 // ---------- movement / orders ----------
 function zoneCenter(lv) { const z = lv.zone; return [(z[0] + z[2] + 1) / 2, (z[1] + z[3] + 1) / 2]; }
 
+function pathOpts(u) {
+  return {
+    allowGarrison: !u.def.vehicle && u.type !== 'mortar' && (u.order === 'hide' || u.order === 'retreat' || !!(u.route && u.route.length)),
+    preferCover: u.order === 'retreat' || u.order === 'hide' || u.brokenUntil > 0,
+  };
+}
+
+function nearestReachable(st, u, cands) {
+  let best = null, bs = -1e9;
+  for (const c of cands) {
+    if (c.score <= bs) continue;
+    const path = findPath(st.map, !!u.def.vehicle, u.x, u.y, c.x, c.y, pathOpts(u));
+    if (!path) continue;
+    bs = c.score;
+    best = [c.x, c.y];
+  }
+  return best;
+}
+
+function findRetreatSpot(st, u) {
+  const own = u.side === 'player';
+  const d = own ? st.level.deploy : null;
+  const cands = [];
+  const x0 = own ? d[0] : Math.max(0, st.map.w - 7);
+  const x1 = own ? d[2] : st.map.w - 1;
+  const y0 = own ? d[1] : 0;
+  const y1 = own ? d[3] : st.map.h - 1;
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const t = terr(tileAt(st.map, x, y));
+    const vehicle = !!u.def.vehicle;
+    if (t.garrison) { if (vehicle || u.type === 'mortar') continue; }
+    else if (!isFinite(vehicle ? t.veh : t.inf)) continue;
+    let s = t.garrison ? 7 : t.conceal ? 4.5 : Math.max(0, t.cover) * 6;
+    s -= Math.hypot(x + 0.5 - u.x, y + 0.5 - u.y) * 0.12;
+    s += own ? -x * 0.28 : x * 0.28;
+    cands.push({ x: x + 0.5, y: y + 0.5, score: s });
+  }
+  cands.sort((a, b) => b.score - a.score);
+  return nearestReachable(st, u, cands.slice(0, 8));
+}
+
+function findHideSpot(st, u) {
+  const cands = [];
+  const vehicle = !!u.def.vehicle;
+  for (let y = 0; y < st.map.h; y++) for (let x = 0; x < st.map.w; x++) {
+    const t = terr(tileAt(st.map, x, y));
+    let s = 0;
+    if (t.garrison && !vehicle && u.type !== 'mortar') s = 9;
+    else if (t.conceal && isFinite(vehicle ? t.veh : t.inf)) s = 6;
+    else if (t.cover >= 0.4 && isFinite(vehicle ? t.veh : t.inf)) s = 4.5;
+    else continue;
+    const dist = Math.hypot(x + 0.5 - u.x, y + 0.5 - u.y);
+    if (dist > 9) continue;
+    if (dist < 0.8) s -= 3;
+    s -= dist * 0.55;
+    cands.push({ x: x + 0.5, y: y + 0.5, score: s });
+  }
+  cands.sort((a, b) => b.score - a.score);
+  return nearestReachable(st, u, cands.slice(0, 8));
+}
+
+function friendlyCentroid(st, side) {
+  let n = 0, x = 0, y = 0;
+  for (const o of st.units) if (o.alive && o.side === side && o.delay <= 0) { n++; x += o.x; y += o.y; }
+  if (!n) return null;
+  return [x / n, y / n];
+}
+function regroupOffset(u) {
+  const ang = (u.id % 6) / 6 * Math.PI * 2;
+  return [Math.cos(ang) * 0.75, Math.sin(ang) * 0.75];
+}
+function tryGarrison(st, u) {
+  const t = terr(tileAt(st.map, u.x, u.y));
+  if (t.garrison && !u.def.vehicle && u.type !== 'mortar') {
+    u.garrison = true;
+    u.path = null;
+    u.moving = false;
+    if (u.order === 'hide') u.hiding = true;
+  }
+}
+
+export function setUnitRoute(u, points) {
+  u.route = points && points.length ? points.map(p => [p[0], p[1]]) : null;
+  u.path = null;
+  u.pathGoal = null;
+}
+
+export function commandUnit(st, u, order, point) {
+  if (!u || !u.alive) return;
+  u.savedOrder = null;
+  u.brokenUntil = 0;
+  u.hiding = false;
+  u.triggered = false;
+  u.pinned = false;
+  u.path = null;
+  u.pathGoal = null;
+  u.route = null;
+  u.waypoint = null;
+  u.hideSpot = null;
+  u.retreatSpot = null;
+  u.regroupAt = null;
+  u.order = order;
+  if (order === 'regroup') {
+    const at = point || friendlyCentroid(st, u.side) || [u.x, u.y];
+    u.regroupAt = [at[0], at[1]];
+  } else if (order === 'hide') u.hideSpot = findHideSpot(st, u);
+  else if (order === 'retreat') u.retreatSpot = findRetreatSpot(st, u);
+  else if (order === 'advance') u.zoneSpot = null;
+}
+
+export function dropSmoke(st, x, y) {
+  if (st.smokeCharges <= 0 || st.result) return false;
+  st.smokeCharges--;
+  const s = { x, y, r: SMOKE.radius, until: st.t + SMOKE.duration };
+  st.smokes.push(s);
+  st.events.push({ type: 'smoke', x, y, r: s.r, until: s.until });
+  return true;
+}
+
+function routeGoal(u) {
+  if (!u.route || !u.route.length) return undefined;
+  const wp = u.route[0];
+  if (Math.hypot(wp[0] - u.x, wp[1] - u.y) < 0.7) {
+    u.route.shift();
+    u.path = null;
+    u.pathGoal = null;
+    if (!u.route.length) return undefined;
+    return u.route[0];
+  }
+  return wp;
+}
+
 function goalFor(st, u) {
   const lv = st.level;
-  if (u.garrison && (u.order === 'hold' || u.order === 'ambush')) return null;
+  const routed = routeGoal(u);
+  if (routed) return routed;
+  if (u.garrison && (u.order === 'hold' || u.order === 'ambush' || (u.order === 'hide' && u.hiding))) return null;
+  if (u.order === 'hide') {
+    if (!u.hideSpot) u.hideSpot = findHideSpot(st, u);
+    if (!u.hideSpot || Math.hypot(u.hideSpot[0] - u.x, u.hideSpot[1] - u.y) < 0.45) {
+      if (u.hideSpot) { u.x = u.hideSpot[0]; u.y = u.hideSpot[1]; }
+      u.hiding = true;
+      tryGarrison(st, u);
+      return null;
+    }
+    return u.hideSpot;
+  }
+  if (u.order === 'retreat') {
+    if (!u.retreatSpot) u.retreatSpot = findRetreatSpot(st, u);
+    if (!u.retreatSpot || Math.hypot(u.retreatSpot[0] - u.x, u.retreatSpot[1] - u.y) < 0.95) {
+      tryGarrison(st, u);
+      return null;
+    }
+    return u.retreatSpot;
+  }
+  if (u.order === 'regroup') {
+    if (!u.regroupAt) u.regroupAt = friendlyCentroid(st, u.side) || [u.x, u.y];
+    const off = regroupOffset(u);
+    const gx = u.regroupAt[0] + off[0], gy = u.regroupAt[1] + off[1];
+    if (Math.hypot(gx - u.x, gy - u.y) < 0.9) { u.order = 'hold'; u.path = null; return null; }
+    return [gx, gy];
+  }
   if (u.order === 'hold' || (u.order === 'ambush' && !u.triggered)) return null;
   if (u.order === 'ambush') return null; // triggered ambushers fight from where they are
+  if (u.pinned && (u.order === 'advance' || u.order === 'left' || u.order === 'right')) return null;
   if (u.waypoint) {
     if (Math.hypot(u.waypoint[0] - u.x, u.waypoint[1] - u.y) < 1.2) u.waypoint = null;
     else return u.waypoint;
@@ -406,7 +611,7 @@ function moveUnit(st, u, goal, dt) {
   u.repath -= dt;
   const gk = Math.floor(goal[0]) + ',' + Math.floor(goal[1]);
   if (!u.path || u.pathGoal !== gk || u.repath <= 0) {
-    u.path = findPath(st.map, !!u.def.vehicle, u.x, u.y, goal[0], goal[1]);
+    u.path = findPath(st.map, !!u.def.vehicle, u.x, u.y, goal[0], goal[1], pathOpts(u));
     u.pathGoal = gk; u.repath = 3 + st.rng() * 2;
     if (u.path && u.path.length && u.garrison) u.garrison = false;
   }
@@ -420,7 +625,15 @@ function moveUnit(st, u, goal, dt) {
   if (u.supp > 0.5) sp *= 0.5;
   const stepLen = sp * dt;
   u.garrison = false;
-  if (d <= stepLen) { u.x = nx; u.y = ny; u.path.shift(); }
+  if (d <= stepLen) {
+    u.x = nx; u.y = ny; u.path.shift();
+    const landed = terr(tileAt(st.map, u.x, u.y));
+    if (landed.garrison && !u.def.vehicle && u.type !== 'mortar') {
+      u.garrison = true; u.path = null; u.moving = false;
+      if (u.order === 'hide') u.hiding = true;
+      return;
+    }
+  }
   else { u.x += dx / d * stepLen; u.y += dy / d * stepLen; }
   u.facing = Math.atan2(dy, dx);
   u.moving = true;
@@ -468,12 +681,26 @@ function stepOnce(st) {
     if (!u.alive) continue;
     if (u.delay > 0) { u.delay -= dt; continue; }
     u.supp = Math.max(0, u.supp - 0.22 * dt);
+    if (u.savedOrder && u.brokenUntil && st.t >= u.brokenUntil) {
+      u.order = u.savedOrder; u.savedOrder = null; u.retreatSpot = null; u.path = null; u.brokenUntil = 0;
+      u.supp = Math.min(u.supp, 0.35);
+    }
+    if (!u.def.vehicle && u.supp >= 0.98 && !u.savedOrder && st.t >= u.breakReady && u.order !== 'retreat' && u.order !== 'hide' && !(u.route && u.route.length)) {
+      u.savedOrder = u.order;
+      u.order = 'retreat';
+      u.retreatSpot = null;
+      u.path = null;
+      u.brokenUntil = st.t + 4.5;
+      u.breakReady = st.t + 18;
+      st.events.push({ type: 'break', id: u.id, side: u.side });
+    }
+    u.pinned = !u.def.vehicle && !u.savedOrder && u.supp >= 0.7 && !(u.route && u.route.length) && (u.order === 'advance' || u.order === 'left' || u.order === 'right');
     if (u.counter && st.t >= u.counter && u.order === 'hold') { u.order = 'advance'; u.counter = 0; }
-    // ambush trigger
-    if (u.order === 'ambush' && !u.triggered) {
+    // ambush / hide trigger
+    if ((u.order === 'ambush' || (u.order === 'hide' && u.hiding)) && !u.triggered) {
       for (const e of st.units) if (e.alive && e.side !== u.side && e.delay <= 0 && Math.hypot(e.x - u.x, e.y - u.y) < u.triggerDist) { u.triggered = true; break; }
     }
-    const holdingFire = u.order === 'ambush' && !u.triggered;
+    const holdingFire = (u.order === 'ambush' && !u.triggered) || (u.order === 'hide' && u.hiding && !u.triggered);
     u.cd -= dt;
     u.retarget -= dt;
     if (u.retarget <= 0 || !u.target) {
@@ -484,12 +711,13 @@ function stepOnce(st) {
     let tgt = u.target ? st.units.find(e => e.id === u.target) : null;
     if (tgt && (!tgt.alive || Math.hypot(tgt.x - u.x, tgt.y - u.y) > effRange(st, u) + 0.5)) { tgt = null; u.target = null; u.retarget = 0; }
     const goal = goalFor(st, u);
-    // infantry stop to shoot; tanks keep rolling unless the target is close
+    // A drawn route, retreat, regroup or hide keeps moving. Other infantry stop to shoot.
+    const marching = (u.route && u.route.length) || u.order === 'retreat' || u.order === 'hide' || u.order === 'regroup';
     let stop = false;
     if (tgt && goal) {
-      if (!u.def.vehicle) stop = true;
+      if (marching) stop = false;
+      else if (u.def.indirect || !u.def.vehicle) stop = true;
       else stop = Math.hypot(tgt.x - u.x, tgt.y - u.y) < u.def.range * 0.6;
-      if (u.def.indirect) stop = true;
     }
     if (stop) u.moving = false; else moveUnit(st, u, goal, dt);
     if (tgt && u.cd <= 0) {

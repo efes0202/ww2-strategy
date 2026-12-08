@@ -1,5 +1,5 @@
 // Game flow + UI: level select -> placement -> battle -> results.
-import { TERRAIN, UNITS, ABILITIES, ORDERS, AIR_TIMES } from './data.js';
+import { TERRAIN, UNITS, ABILITIES, ORDERS, BATTLE_ORDERS, AIR_TIMES } from './data.js';
 import { LEVELS } from './levels.js';
 import * as SIM from './sim.js';
 import { View, SURF, BUILDING_H } from './render.js';
@@ -53,14 +53,15 @@ function startPlacement(level, keep) {
   const prev = keep ? G.lastSetups[level.id] : null;
   G.place = {
     seed: newSeed(),
-    units: prev ? prev.units.map(u => ({ ...u })) : [],
+    units: prev ? prev.units.map(u => ({ ...u, route: u.route ? u.route.map(p => [...p]) : [] })) : [],
     strikes: prev ? prev.strikes.map(s => ({ ...s })) : [],
     recons: [],
-    card: null, sel: null, uid: 1000,
+    card: null, sel: null, uid: 1000, routeMode: false,
   };
   if (prev) for (const u of G.place.units) u.uid = G.place.uid++;
   $('menu').classList.add('hidden'); $('result').classList.add('hidden'); $('hud').classList.remove('hidden');
   $('palette').classList.remove('hidden'); $('actions').classList.remove('hidden'); $('battleBar').classList.add('hidden');
+  $('orderBar').classList.add('hidden');
   $('timer').classList.add('hidden'); $('captureWrap').classList.add('hidden'); $('budget').classList.remove('hidden');
   $('intelBox').classList.remove('open');
   $('lvTitle').textContent = `${level.id}. ${level.name}`;
@@ -102,6 +103,7 @@ function selectCard(k) {
   const P = G.place;
   P.card = P.card === k ? null : k;
   P.sel = null;
+  P.routeMode = false;
   refreshPlacement();
   if (G.tut) tutEvent('card');
 }
@@ -135,7 +137,7 @@ function tapTile(x, y) {
     if (existing) { P.sel = existing.uid; P.card = null; refreshPlacement(); return; }
     const err = validSpot(P.card, x, y); if (err) return toast(err);
     if (spent() + UNITS[P.card].cost > lv.budget) return toast('Not enough budget.');
-    const u = { uid: P.uid++, type: P.card, x: x + 0.5, y: y + 0.5, order: P.card === 'at' ? 'ambush' : 'hold' };
+    const u = { uid: P.uid++, type: P.card, x: x + 0.5, y: y + 0.5, order: P.card === 'at' ? 'ambush' : 'hold', route: [] };
     if (lv.mode === 'conquer' && !['mortar', 'sniper'].includes(P.card)) u.order = 'advance';
     P.units.push(u);
     if (spent() + UNITS[P.card].cost > lv.budget) P.card = null;
@@ -159,14 +161,20 @@ function tapTile(x, y) {
     if (G.tut) tutEvent('recon');
     return;
   }
-  // no card: select / move
-  if (existing) { P.sel = P.sel === existing.uid ? null : existing.uid; refreshPlacement(); return; }
+  // no card: select / move / extend a route
+  const selU0 = P.units.find(u => u.uid === P.sel);
+  if (P.routeMode && selU0) {
+    if (existing && existing.uid !== selU0.uid) { P.sel = existing.uid; P.routeMode = true; refreshPlacement(); return; }
+    if (!existing) addWaypoint(selU0, x, y);
+    return;
+  }
+  if (existing) { P.sel = P.sel === existing.uid ? null : existing.uid; P.routeMode = false; refreshPlacement(); return; }
   const si = G.place.strikes.findIndex(s => Math.hypot(s.x - x - 0.5, s.y - y - 0.5) < 1.2);
   if (si >= 0) { P.sel = 'strike' + si; refreshPlacement(); return; }
   const selU = P.units.find(u => u.uid === P.sel);
   if (selU) {
     const err = validSpot(selU.type, x, y); if (err) return toast(err);
-    selU.x = x + 0.5; selU.y = y + 0.5; refreshPlacement(); return;
+    selU.x = x + 0.5; selU.y = y + 0.5; selU.route = []; refreshPlacement(); return;
   }
   P.sel = null; refreshPlacement();
 }
@@ -182,6 +190,43 @@ function unitStatsHtml(t) {
     statRow('vs tanks', d.dmgArm * d.acc / d.rof, 30, (d.dmgArm * d.acc / d.rof).toFixed(1)) +
     statRow('Speed', d.speed, 1.6) +
     `<div class="gw"><span class="g">✔ Good vs: ${d.good}</span><br><span class="w">✘ Weak vs: ${d.weak}</span></div></details>`;
+}
+
+function tileBlocked(type, x, y) {
+  const row = G.level.map[y];
+  if (!row || x < 0 || x >= row.length) return 'Off the map.';
+  const t = TERRAIN[row[x]];
+  if (t.garrison) {
+    if (UNITS[type].vehicle || type === 'mortar') return `${UNITS[type].name} cannot enter a building.`;
+    return null;
+  }
+  const cost = UNITS[type].vehicle ? t.veh : t.inf;
+  if (!isFinite(cost)) return `${UNITS[type].name} cannot cross ${t.name.toLowerCase()}.`;
+  return null;
+}
+function addWaypoint(u, x, y) {
+  const err = tileBlocked(u.type, x, y);
+  if (err) return toast(err);
+  u.route = u.route || [];
+  if (u.route.length >= 12) return toast('Route is full (12 points).');
+  const pt = [x + 0.5, y + 0.5];
+  const last = u.route[u.route.length - 1] || [u.x, u.y];
+  if (Math.hypot(last[0] - pt[0], last[1] - pt[1]) < 0.4) return;
+  u.route.push(pt);
+  refreshPlacement();
+}
+function walkedPreview(map, u) {
+  const vehicle = !!(UNITS[u.type] && UNITS[u.type].vehicle);
+  const opts = { allowGarrison: !vehicle && u.type !== 'mortar' };
+  const pts = [[u.x, u.y]];
+  let x = u.x, y = u.y;
+  for (const wp of u.route || []) {
+    const path = SIM.findPath(map, vehicle, x, y, wp[0], wp[1], opts);
+    if (path) for (const p of path) pts.push(p);
+    else pts.push(wp);
+    x = wp[0]; y = wp[1];
+  }
+  return pts;
 }
 
 function refreshPlacement() {
@@ -217,10 +262,18 @@ function refreshPlacement() {
   for (const [k, g] of G.meshes) if (!keep.has(k)) { view.unitLayer.remove(g); G.meshes.delete(k); }
   // overlays: zone/deploy + strike & recon markers + order arrows
   view.setOverlays(lv, true);
+  view.clearRoutes();
+  const map = SIM.makeMap(lv);
+  for (const u of P.units) {
+    if (!u.route || !u.route.length) continue;
+    const pts = walkedPreview(map, u);
+    view.pathLine(pts, P.sel === u.uid ? 0xfff1a8 : 0x7ec8ff, view.routes);
+    for (const p of u.route) view.waypointDot(p[0], p[1], P.sel === u.uid ? 0xffd23a : 0x9ad0ff);
+  }
   P.strikes.forEach((s, i) => view.marker(s.x, s.y, P.sel === 'strike' + i ? 0xffd23a : 0xff5a3a, `✈ ${s.time}s`));
   P.recons.forEach(r => { const m = view.marker(r.x, r.y, 0x6ac8ff, null); m.scale.set(5.5 / 2, 1, 5.5 / 2); });
   const selU = P.units.find(u => u.uid === P.sel);
-  if (selU && selU.order !== 'hold' && selU.order !== 'ambush') {
+  if (selU && (!selU.route || !selU.route.length) && selU.order !== 'hold' && selU.order !== 'ambush') {
     const pts = orderPreview(selU); if (pts) view.pathLine(pts, 0xffd23a);
   }
   // intel
@@ -270,11 +323,21 @@ function renderPanel() {
     panel.innerHTML = `<button class="ghost panel-close" id="pClose">✕</button><h3>${d.icon} ${d.name}</h3>
       <div class="desc">On: <b>${t.name}</b>${t.garrison ? ' (inside — strong cover, +1 range)' : t.cover > 0 ? ` (cover ${Math.round(t.cover * 100)}%)` : t.h ? ` (height +${t.h})` : ' (no cover)'}</div>
       <div><b>Order:</b></div><div class="orders">${Object.entries(ORDERS).map(([k, o]) => `<button class="ghost ${selU.order === k ? 'sel' : ''}" data-order="${k}" title="${o.desc}">${o.name}</button>`).join('')}</div>
-      <div class="desc">${ORDERS[selU.order].desc}</div>${unitStatsHtml(selU.type)}
-      <div class="desc">Tap an empty tile to move this unit.</div>
+      <div class="desc">${ORDERS[selU.order].desc}</div>
+      <div><b>Route:</b> ${(selU.route && selU.route.length) || 0} waypoint${selU.route && selU.route.length === 1 ? '' : 's'}</div>
+      <div class="orders">
+        <button class="ghost ${P.routeMode ? 'sel' : ''}" id="pRoute">${P.routeMode ? 'Drawing…' : 'Draw route'}</button>
+        <button class="ghost" id="pUndo">Undo</button>
+        <button class="ghost" id="pClearRoute">Clear route</button>
+      </div>
+      <div class="desc">${P.routeMode ? 'Tap tiles to add waypoints. Drag still moves the camera. The line follows ground this unit can walk. Forest, rocks and hills slow it; water, mountains and (for tanks) rocks are blocked.' : 'No route: the order above is automatic. Tap an empty tile to move this unit (that clears its route).'}</div>
+      ${unitStatsHtml(selU.type)}
       <button class="ghost" id="pRemove">🗑 Remove (+${d.cost})</button>`;
     panel.querySelectorAll('[data-order]').forEach(b => b.onclick = () => { selU.order = b.dataset.order; refreshPlacement(); if (G.tut) tutEvent('order'); });
-    $('pRemove').onclick = () => { P.units = P.units.filter(u => u !== selU); P.sel = null; refreshPlacement(); };
+    $('pRoute').onclick = () => { P.routeMode = !P.routeMode; if (P.routeMode) toast('Tap the map to lay waypoints. Drag to move the camera.'); refreshPlacement(); if (G.tut) tutEvent('route'); };
+    $('pUndo').onclick = () => { if (selU.route) selU.route.pop(); refreshPlacement(); };
+    $('pClearRoute').onclick = () => { selU.route = []; refreshPlacement(); };
+    $('pRemove').onclick = () => { P.units = P.units.filter(u => u !== selU); P.sel = null; P.routeMode = false; refreshPlacement(); };
   } else if (typeof P.sel === 'string' && P.sel.startsWith('strike')) {
     const i = +P.sel.slice(6), s = P.strikes[i];
     panel.innerHTML = `<button class="ghost panel-close" id="pClose">✕</button><h3>✈️ Air Strike</h3><div class="desc">${ABILITIES.air.desc}</div>
@@ -298,10 +361,15 @@ function startBattle() {
   if (!P.units.length) return;
   $('tutorial').classList.add('hidden'); if (G.tut) { G.tut = null; progress.tutorialDone = true; saveProgress(); }
   const setup = {
-    units: P.units.map(u => ({ type: u.type, x: u.x, y: u.y, order: u.order === 'left' || u.order === 'right' ? 'advance' : u.order, waypoint: (u.order === 'left' || u.order === 'right') ? flankPoint(u) : null })),
+    units: P.units.map(u => ({
+      type: u.type, x: u.x, y: u.y,
+      order: u.order === 'left' || u.order === 'right' ? 'advance' : u.order,
+      waypoint: (u.route && u.route.length) ? null : ((u.order === 'left' || u.order === 'right') ? flankPoint(u) : null),
+      route: u.route && u.route.length ? u.route.map(p => [p[0], p[1]]) : null,
+    })),
     strikes: P.strikes.map(s => ({ ...s })),
   };
-  G.lastSetups[lv.id] = { units: P.units.map(u => ({ ...u })), strikes: P.strikes.map(s => ({ ...s })) };
+  G.lastSetups[lv.id] = { units: P.units.map(u => ({ ...u, route: u.route ? u.route.map(p => [...p]) : [] })), strikes: P.strikes.map(s => ({ ...s })) };
   const st = SIM.createBattle(lv, setup, P.seed);
   // apply flank waypoints
   st.units.filter(u => u.side === 'player').forEach((u, i) => { if (setup.units[i].waypoint) u.waypoint = setup.units[i].waypoint; });
@@ -310,8 +378,16 @@ function startBattle() {
   $('panel').classList.add('hidden'); $('palette').classList.add('hidden'); $('actions').classList.add('hidden');
   $('battleBar').classList.remove('hidden'); $('timer').classList.remove('hidden'); $('captureWrap').classList.remove('hidden'); $('budget').classList.add('hidden');
   $('intelBox').classList.add('open');
-  $('intelBox').innerHTML = `<b>Battle!</b> No more orders now — watch how your plan works out.`;
+  $('intelBox').innerHTML = `<b>Battle.</b> Tap your men, then Retreat, Regroup, Advance or Hide. Draw a route or throw smoke. The fight pauses while you command.`;
+  $('orderBar').classList.remove('hidden');
+  G.battleSel = new Set();
+  G.addSel = false;
+  G.routeMode = false;
+  G.pickMode = null;
+  G.resumeSpeed = G.speed || 1;
+  updateOrderBar();
   view.setOverlays(lv, false);
+  view.clearRoutes();
   for (const g of G.meshes.values()) view.unitLayer.remove(g);
   G.meshes.clear();
   for (const u of st.units) {
@@ -325,6 +401,160 @@ function setSpeed(s) {
   G.speed = s;
   document.querySelectorAll('#battleBar [data-speed]').forEach(b => b.classList.toggle('sel', +b.dataset.speed === s));
 }
+function playerUnits(st = G.battle) {
+  return st ? st.units.filter(u => u.alive && u.side === 'player' && u.delay <= 0) : [];
+}
+function updateOrderBar() {
+  const bar = $('orderBar');
+  if (G.mode !== 'battle' || !G.battle) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  const sel = playerUnits().filter(u => G.battleSel.has(u.id));
+  const names = sel.slice(0, 3).map(u => `${UNITS[u.type].name.split(' ')[0]} ${orderLabel(u)}`).join(', ');
+  let hint = sel.length ? `${sel.length} selected` + (names ? ` · ${names}` : '') : 'Tap your men';
+  if (G.routeMode) hint = 'Tap tiles to add waypoints';
+  else if (G.pickMode === 'regroup') hint = 'Tap where they should gather';
+  else if (G.pickMode === 'smoke') hint = 'Tap where smoke should land';
+  $('selInfo').textContent = hint;
+  $('btnSmoke').textContent = `Smoke ×${G.battle.smokeCharges}`;
+  $('btnSmoke').disabled = G.battle.smokeCharges <= 0;
+  $('btnRoute').classList.toggle('sel', !!G.routeMode);
+  $('btnAddSel').classList.toggle('sel', !!G.addSel);
+  $('btnSmoke').classList.toggle('sel', G.pickMode === 'smoke');
+  document.querySelectorAll('#orderBar [data-cmd]').forEach(b => {
+    const on = sel.length && sel.every(u => u.order === b.dataset.cmd && !u.savedOrder);
+    b.classList.toggle('sel', on && b.dataset.cmd !== 'regroup');
+    b.disabled = sel.length === 0;
+  });
+  $('btnRoute').disabled = sel.length === 0;
+  $('btnClearRoute').disabled = sel.length === 0;
+}
+function orderLabel(u) {
+  if (u.savedOrder) return 'BREAK';
+  if (u.pinned) return 'PINNED';
+  if (u.order === 'hide' && u.hiding) return 'HIDDEN';
+  if (u.order === 'retreat') return 'RETREAT';
+  if (u.order === 'regroup') return 'REGROUP';
+  if (u.order === 'advance') return 'ADVANCE';
+  if (u.order === 'ambush') return 'AMBUSH';
+  if (u.order === 'hold') return u.route && u.route.length ? 'ROUTE' : 'HOLD';
+  if (u.order === 'left' || u.order === 'right') return 'FLANK';
+  return (u.order || 'HOLD').toUpperCase();
+}
+function orderColor(u) {
+  if (u.savedOrder) return 0xff5a4a;
+  if (u.pinned) return 0xffd23a;
+  if (u.order === 'hide') return 0x8fd18f;
+  if (u.order === 'retreat') return 0xff8a5a;
+  if (u.order === 'regroup') return 0x7ec8ff;
+  if (u.order === 'advance') return 0xffb347;
+  return 0xf4f1e8;
+}
+function selectBattle(ids, add) {
+  const was = G.battleSel.size;
+  if (!add) G.battleSel = new Set();
+  for (const id of ids) {
+    if (add && G.battleSel.has(id)) G.battleSel.delete(id);
+    else G.battleSel.add(id);
+  }
+  if (was === 0 && G.battleSel.size && G.speed > 0) {
+    G.resumeSpeed = G.speed;
+    setSpeed(0);
+    toast('Paused while you give orders. Press Resume or a speed.');
+  }
+  updateOrderBar();
+}
+function selectedUnits() {
+  return playerUnits().filter(u => G.battleSel.has(u.id));
+}
+function commandSelected(order, point) {
+  for (const u of selectedUnits()) SIM.commandUnit(G.battle, u, order, point || null);
+  G.routeMode = false;
+  updateOrderBar();
+}
+function battleTap(x, y) {
+  const st = G.battle;
+  if (!st || st.result) return;
+  const hit = playerUnits(st).filter(u => Math.hypot(u.x - (x + 0.5), u.y - (y + 0.5)) < 0.9);
+  if (G.routeMode && G.battleSel.size && !hit.length) {
+    let added = 0;
+    for (const u of selectedUnits()) {
+      const err = tileBlocked(u.type, x, y);
+      if (err) { toast(err); continue; }
+      u.route = u.route || [];
+      if (u.route.length >= 12) { toast('Route is full (12 points).'); continue; }
+      const pt = [x + 0.5, y + 0.5];
+      const last = u.route[u.route.length - 1] || [u.x, u.y];
+      if (Math.hypot(last[0] - pt[0], last[1] - pt[1]) < 0.4) continue;
+      u.route.push(pt);
+      u.path = null; u.pathGoal = null;
+      added++;
+    }
+    if (added) updateOrderBar();
+    return;
+  }
+  if (G.pickMode === 'smoke') {
+    G.pickMode = null;
+    if (SIM.dropSmoke(st, x + 0.5, y + 0.5)) toast('Smoke grenade. It hides whoever it covers for 14 seconds.');
+    else toast('No smoke grenades left.');
+    updateOrderBar();
+    return;
+  }
+  if (G.pickMode === 'regroup' && G.battleSel.size && !hit.length) {
+    commandSelected('regroup', [x + 0.5, y + 0.5]);
+    G.pickMode = null;
+    toast('Regrouping on that point.');
+    updateOrderBar();
+    return;
+  }
+  if (hit.length) { selectBattle(hit.map(u => u.id), G.addSel); return; }
+  G.battleSel.clear();
+  G.routeMode = false;
+  G.pickMode = null;
+  updateOrderBar();
+}
+document.querySelectorAll('#orderBar [data-cmd]').forEach(b => b.onclick = () => {
+  if (G.mode !== 'battle' || !G.battleSel.size) return toast('Select your own units first.');
+  const order = b.dataset.cmd;
+  G.pickMode = null;
+  if (order === 'regroup') {
+    commandSelected('regroup', null);
+    G.pickMode = 'regroup';
+    toast('Gathering in the middle. Tap the map to choose another point.');
+    updateOrderBar();
+    return;
+  }
+  commandSelected(order, null);
+  toast(BATTLE_ORDERS[order].name + ' — ' + BATTLE_ORDERS[order].desc);
+});
+$('btnSmoke').onclick = () => {
+  if (G.mode !== 'battle') return;
+  if (G.battle.smokeCharges <= 0) return toast('No smoke grenades left.');
+  G.pickMode = G.pickMode === 'smoke' ? null : 'smoke';
+  G.routeMode = false;
+  toast(G.pickMode ? 'Tap the map to throw smoke.' : 'Smoke cancelled.');
+  updateOrderBar();
+};
+$('btnRoute').onclick = () => {
+  if (!G.battleSel.size) return toast('Select your own units first.');
+  G.routeMode = !G.routeMode;
+  G.pickMode = null;
+  if (G.routeMode) toast('Tap tiles to lay waypoints. Drag still moves the camera.');
+  updateOrderBar();
+};
+$('btnClearRoute').onclick = () => {
+  for (const u of selectedUnits()) SIM.setUnitRoute(u, null);
+  G.routeMode = false;
+  updateOrderBar();
+};
+$('btnAddSel').onclick = () => { G.addSel = !G.addSel; updateOrderBar(); };
+$('btnAllSel').onclick = () => { if (G.mode !== 'battle') return; selectBattle(playerUnits().map(u => u.id), false); };
+$('btnResume').onclick = () => {
+  G.battleSel.clear();
+  G.routeMode = false;
+  G.pickMode = null;
+  if (G.speed === 0) setSpeed(G.resumeSpeed || 1);
+  updateOrderBar();
+};
 document.querySelectorAll('#battleBar [data-speed]').forEach(b => b.onclick = () => setSpeed(+b.dataset.speed));
 $('btnAbort').onclick = () => { if (confirm('Restart this level? Your placement is kept.')) startPlacement(G.level, true); };
 
@@ -355,6 +585,10 @@ function battleFrame(dt) {
     } else if (ev.type === 'plane') {
       view.plane(ev.x, ev.y, ev.side === 'enemy');
       if (ev.side === 'enemy') toast('⚠ Enemy artillery barrage incoming!');
+    } else if (ev.type === 'smoke') {
+      updateOrderBar();
+    } else if (ev.type === 'break' && ev.side === 'player') {
+      toast('A unit is breaking under fire and falling back!');
     } else if (ev.type === 'end') {
       setTimeout(() => showResult(ev.result), 1200);
     }
@@ -364,6 +598,7 @@ function battleFrame(dt) {
     const g = G.meshes.get(u.id); if (!g) continue;
     if (g.userData.dead) {
       g.visible = u.side === 'player' || g.userData.wasSeen;
+      view.setBadge(g, '');
       if (!view.updateDead(g, sdt)) { view.unitLayer.remove(g); G.meshes.delete(u.id); }
       continue;
     }
@@ -376,6 +611,27 @@ function battleFrame(dt) {
     g.scale.setScalar(u.garrison ? 0.85 : 0.95);
     view.animateUnit(g, u.moving && G.speed > 0, sdt, u.facing);
     view.setHealth(g, u.hp / u.maxHp);
+    if (u.side === 'player') {
+      view.selectionRing(g, G.battleSel && G.battleSel.has(u.id));
+      view.setBadge(g, orderLabel(u), orderColor(u));
+    }
+  }
+  if (G.mode === 'battle') {
+    view.clearRoutes();
+    const map = st.map;
+    for (const u of st.units) {
+      if (u.side !== 'player' || !u.alive || !u.route || !u.route.length) continue;
+      view.pathLine(walkedPreview(map, u), G.battleSel.has(u.id) ? 0xfff1a8 : 0x7ec8ff, view.routes);
+      for (const p of u.route) view.waypointDot(p[0], p[1], 0xffd23a);
+    }
+    for (const s of st.smokes) if (st.t <= s.until) view.groundDisc(s.x, s.y, s.r, 0xe7ebef, 0.5);
+    st._puff = (st._puff || 0) - dt;
+    if (st._puff <= 0) {
+      st._puff = 0.55;
+      for (const s of st.smokes) if (st.t <= s.until) {
+        view.smoke(s.x + (Math.random() - 0.5) * s.r, view.surface(G.level, s.x, s.y) + 0.35, s.y + (Math.random() - 0.5) * s.r);
+      }
+    }
   }
   // HUD
   const lv = G.level;
@@ -402,6 +658,7 @@ function showResult(r) {
     progress.unlocked = Math.max(progress.unlocked, Math.min(LEVELS.length, lv.id + 1));
     saveProgress();
   }
+  $('orderBar').classList.add('hidden');
   $('result').classList.remove('hidden');
   $('resTitle').textContent = r.won ? '🏆 Victory!' : '💀 Defeat';
   $('resStars').innerHTML = [1, 2, 3].map(i => `<span class="${i <= r.stars ? '' : 'off'}">★</span>`).join('');
@@ -422,9 +679,9 @@ const TUT = [
   { text: '👋 <b>Welcome, commander!</b> Enemy troops are coming from the <b>east</b> (far side). Keep them out of the <b>yellow village zone</b> for 100 seconds.' },
   { text: '🎥 <b>Camera:</b> drag to rotate, right-drag (or two fingers) to move, scroll (or pinch) to zoom.' },
   { text: '🪖 Tap a <b>unit card</b> at the bottom, then tap a tile in the <b>green zone</b>. Tip: tap a <b>house</b> to put infantry inside — strong cover and extra range!', wait: 'placed' },
-  { text: '🎯 Tap a placed unit to give it an <b>order</b>: Hold, Advance, Flank or Ambush. Bazookas start in Ambush so tanks drive into them.', wait: 'order', skipBtn: true },
+  { text: '🎯 Tap a placed unit to give it an <b>order</b>: Hold, Advance, Flank or Ambush. Then press <b>Draw route</b> and tap tiles to choose the path it walks. Drag still moves the camera.', wait: 'order', skipBtn: true },
   { text: '🔭 You only see enemies close to your lines. Use the <b>Recon Plane</b> card and tap the far side to scout their plan.', wait: 'recon', skipBtn: true },
-  { text: '✅ Good mix: rifles and a machine gun in houses, a sniper with a long view, bazookas near the road for the tank. Press <b>▶ Start battle</b> when ready — after that you can only watch!' },
+  { text: '✅ Press <b>▶ Start battle</b> when ready. During the fight, tap your men to <b>Retreat, Regroup, Advance or Hide</b>. You also get two <b>smoke</b> grenades. Heavy fire can <b>pin</b> a squad or make it <b>break</b> and run.' },
 ];
 function startTutorial() { G.tut = { i: 0 }; showTut(); }
 function showTut() {
@@ -453,9 +710,22 @@ canvas.addEventListener('pointerup', (e) => {
   const quick = performance.now() - down.t < 600;
   down = null;
   if (moved > 8 || !quick || e.button === 2) return;
-  if (G.mode !== 'place') return;
+  if (G.mode !== 'place' && G.mode !== 'battle') return;
   const t = view.pickTile(e.clientX, e.clientY);
-  if (t) tapTile(t.x, t.y);
+  if (G.mode === 'place') { if (t) tapTile(t.x, t.y); return; }
+  const mapPick = G.routeMode || G.pickMode === 'smoke' || G.pickMode === 'regroup';
+  if (!mapPick) {
+    let best = null, bd = 46;
+    for (const u of playerUnits()) {
+      let h = view.surface(G.level, u.x, u.y);
+      if (u.garrison) h += BUILDING_H;
+      const [sx, sy] = view.project(u.x, h + 0.55, u.y);
+      const d = Math.hypot(sx - e.clientX, sy - e.clientY);
+      if (d < bd) { bd = d; best = u; }
+    }
+    if (best) { selectBattle([best.id], G.addSel); return; }
+  }
+  if (t) battleTap(t.x, t.y);
 });
 canvas.addEventListener('pointermove', (e) => {
   if (e.pointerType !== 'mouse' || !G.level || G.mode === 'menu') return;
@@ -473,8 +743,11 @@ canvas.addEventListener('pointermove', (e) => {
   $('hoverInfo').textContent = bits.join(' · ');
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+window.addEventListener('keyup', (e) => { if (e.key === 'Shift' && !$('btnAddSel').classList.contains('sel')) G.addSel = false; });
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && G.place && G.mode === 'place') { G.place.card = null; G.place.sel = null; refreshPlacement(); }
+  if (e.key === 'Shift') G.addSel = true;
+  if (e.key === 'Escape' && G.place && G.mode === 'place') { G.place.card = null; G.place.sel = null; G.place.routeMode = false; refreshPlacement(); }
+  if (e.key === 'Escape' && G.mode === 'battle') { G.battleSel.clear(); G.routeMode = false; G.pickMode = null; updateOrderBar(); }
   if (G.mode === 'battle' && '01248'.includes(e.key)) setSpeed(+e.key);
   if ((e.key === 'Delete' || e.key === 'Backspace') && G.mode === 'place' && typeof G.place.sel === 'number') { G.place.units = G.place.units.filter(u => u.uid !== G.place.sel); G.place.sel = null; refreshPlacement(); }
 });
@@ -498,9 +771,26 @@ G.api = {
   start: (i) => startPlacement(LEVELS[i - 1]),
   tap: (x, y) => tapTile(x, y),
   card: (k) => selectCard(k),
-  place: (units, strikes = []) => { G.place.units = units.map(u => ({ ...u, uid: G.place.uid++ })); G.place.strikes = strikes.map(s => ({ ...s })); refreshPlacement(); },
+  place: (units, strikes = []) => { G.place.units = units.map(u => ({ ...u, uid: G.place.uid++, route: u.route ? u.route.map(p => [...p]) : (u.route || []) })); G.place.strikes = strikes.map(s => ({ ...s })); refreshPlacement(); },
   battle: () => startBattle(),
   speed: (s) => setSpeed(s),
+  select: (ids, add = false) => selectBattle(ids, add),
+  command: (order, x, y) => {
+    if (order === 'regroup' && x == null) { commandSelected('regroup', null); G.pickMode = 'regroup'; }
+    else { commandSelected(order, x == null ? null : [x, y]); G.pickMode = null; }
+    updateOrderBar();
+  },
+  setRoute: (points) => {
+    const pts = (points || []).map(p => [p[0], p[1]]);
+    if (G.mode === 'place') {
+      const u = G.place.units.find(v => v.uid === G.place.sel) || G.place.units[0];
+      if (u) { u.route = pts.map(p => [...p]); refreshPlacement(); }
+    } else for (const u of selectedUnits()) SIM.setUnitRoute(u, pts);
+  },
+  routeMode: (on) => { G.routeMode = !!on; if (G.place && G.mode === 'place') { G.place.routeMode = !!on; refreshPlacement(); } updateOrderBar(); },
+  addWaypoint: (x, y) => { if (G.mode === 'place') { const u = G.place.units.find(v => v.uid === G.place.sel) || G.place.units[0]; if (u) addWaypoint(u, x, y); } else battleTap(x, y); },
+  smoke: (x, y) => G.battle && SIM.dropSmoke(G.battle, x, y),
+  units: () => (G.battle ? G.battle.units : G.place.units).filter(u => !G.battle || u.side === 'player').map(u => ({ id: u.id || u.uid, type: u.type, x: u.x, y: u.y, order: u.order, route: u.route, garrison: !!u.garrison, hiding: !!u.hiding, pinned: !!u.pinned, broken: !!u.savedOrder, alive: u.alive !== false, hp: u.hp })),
   progress: () => progress,
   tileToScreen: (x, y, lift = 0) => { const v = new (view.camera.position.constructor)(x + 0.5, view.surface(G.level, x + 0.5, y + 0.5) + lift, y + 0.5); v.project(view.camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; },
   view,

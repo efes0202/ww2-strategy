@@ -14,7 +14,7 @@
 <div id="menu" class="screen">
   <div class="menu-box">
     <h1>Blockfront <span>'44</span></h1>
-    <p class="sub">Place your blocky troops. Then watch the battle — no more orders once it starts.</p>
+    <p class="sub">Place your blocky troops, draw their routes, then command them in the fight.</p>
     <div id="levelList"></div>
     <p class="small">Test version · progress is saved in this browser · <a href="#" id="resetProgress">reset progress</a></p>
   </div>
@@ -36,6 +36,19 @@
   <div id="panel" class="hidden"></div>
 
   <div id="bottom">
+    <div id="orderBar" class="hidden">
+      <span id="selInfo">Tap your men</span>
+      <button type="button" data-cmd="retreat">Retreat</button>
+      <button type="button" data-cmd="regroup">Regroup</button>
+      <button type="button" data-cmd="advance">Advance</button>
+      <button type="button" data-cmd="hide">Hide</button>
+      <button type="button" id="btnSmoke">Smoke</button>
+      <button type="button" id="btnRoute">Route</button>
+      <button type="button" id="btnClearRoute">Clear</button>
+      <button type="button" id="btnAddSel">Add</button>
+      <button type="button" id="btnAllSel">All</button>
+      <button type="button" id="btnResume">Resume</button>
+    </div>
     <div id="palette"></div>
     <div id="actions">
       <button id="btnClear" class="ghost">Clear all</button>

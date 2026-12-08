@@ -70,4 +70,14 @@ export const ORDERS = {
   ambush: { name: 'Ambush',  desc: 'Stay hidden and hold fire until an enemy comes within ~3.5 tiles.' },
 };
 
+// Orders you can give while the battle is running.
+export const BATTLE_ORDERS = {
+  retreat: { name: 'Retreat', short: 'Retreat', desc: 'Fall back toward your own lines, preferring forest, rocks and buildings.' },
+  regroup: { name: 'Regroup', short: 'Regroup', desc: 'Gather at the point you tap (or the middle of the group), then hold.' },
+  advance: { name: 'Advance', short: 'Advance', desc: 'Push toward the objective, or toward the nearest enemy you can see.' },
+  hide:    { name: 'Hide',    short: 'Hide',    desc: 'Run to nearby forest, rocks or a building, stay low, and hold fire until the enemy is close.' },
+};
+
+export const SMOKE = { charges: 2, radius: 2.2, duration: 14 };
+
 export const AIR_TIMES = [10, 25, 45, 70, 100];
