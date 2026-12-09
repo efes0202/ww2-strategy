@@ -111,6 +111,16 @@ function selectCard(k) {
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(toast.h); toast.h = setTimeout(() => t.classList.remove('show'), 2200);
+  syncHudInsets();
+}
+function syncHudInsets() {
+  const hud = $('hud');
+  const bottom = $('bottom');
+  const panel = $('panel');
+  if (!hud || !bottom) return;
+  hud.style.setProperty('--bottom-h', bottom.offsetHeight + 'px');
+  const ph = panel && !panel.classList.contains('hidden') ? panel.offsetHeight : 0;
+  hud.style.setProperty('--panel-h', ph + 'px');
 }
 
 function unitAt(x, y) { return G.place.units.find(u => Math.floor(u.x) === x && Math.floor(u.y) === y); }
@@ -182,7 +192,7 @@ function tapTile(x, y) {
 function statRow(label, v, max, txt) {
   return `<div class="stat"><span>${label}</span><div class="bar"><i style="width:${Math.min(100, 100 * v / max)}%"></i></div><span>${txt ?? v}</span></div>`;
 }
-const wide = () => window.innerWidth > 720;
+const wide = () => window.innerWidth > 1100 && window.innerHeight > 560;
 function unitStatsHtml(t) {
   const d = UNITS[t];
   return `<details ${wide() ? 'open' : ''}><summary>Stats & counters</summary>` + statRow('Health', d.hp, 420) + statRow('Range', d.range, 12) +
@@ -345,9 +355,10 @@ function renderPanel() {
       <button class="ghost" id="pRemove">🗑 Cancel strike</button>`;
     panel.querySelectorAll('[data-time]').forEach(b => b.onclick = () => { s.time = +b.dataset.time; refreshPlacement(); });
     $('pRemove').onclick = () => { P.strikes.splice(i, 1); P.sel = null; refreshPlacement(); };
-  } else { panel.classList.add('hidden'); return; }
+  } else { panel.classList.add('hidden'); syncHudInsets(); return; }
   panel.classList.remove('hidden');
-  const c = $('pClose'); if (c) c.onclick = () => { P.card = null; P.sel = null; refreshPlacement(); };
+  const c = $('pClose'); if (c) c.onclick = () => { P.card = null; P.sel = null; P.routeMode = false; refreshPlacement(); };
+  syncHudInsets();
 }
 
 $('intelBox').onclick = () => $('intelBox').classList.toggle('open');
@@ -406,7 +417,7 @@ function playerUnits(st = G.battle) {
 }
 function updateOrderBar() {
   const bar = $('orderBar');
-  if (G.mode !== 'battle' || !G.battle) { bar.classList.add('hidden'); return; }
+  if (G.mode !== 'battle' || !G.battle) { bar.classList.add('hidden'); syncHudInsets(); return; }
   bar.classList.remove('hidden');
   const sel = playerUnits().filter(u => G.battleSel.has(u.id));
   const names = sel.slice(0, 3).map(u => `${UNITS[u.type].name.split(' ')[0]} ${orderLabel(u)}`).join(', ');
@@ -427,6 +438,7 @@ function updateOrderBar() {
   });
   $('btnRoute').disabled = sel.length === 0;
   $('btnClearRoute').disabled = sel.length === 0;
+  syncHudInsets();
 }
 function orderLabel(u) {
   if (u.savedOrder) return 'BREAK';
@@ -772,6 +784,7 @@ G.api = {
   tap: (x, y) => tapTile(x, y),
   card: (k) => selectCard(k),
   place: (units, strikes = []) => { G.place.units = units.map(u => ({ ...u, uid: G.place.uid++, route: u.route ? u.route.map(p => [...p]) : (u.route || []) })); G.place.strikes = strikes.map(s => ({ ...s })); refreshPlacement(); },
+  focusPlaced: () => { const u = G.place && G.place.units[0]; if (!u) return; G.place.card = null; G.place.sel = u.uid; refreshPlacement(); },
   battle: () => startBattle(),
   speed: (s) => setSpeed(s),
   select: (ids, add = false) => selectBattle(ids, add),
@@ -797,6 +810,12 @@ G.api = {
 };
 
 $('loading').remove();
+if (window.ResizeObserver) {
+  const ro = new ResizeObserver(() => syncHudInsets());
+  ro.observe($('bottom'));
+  ro.observe($('panel'));
+}
+window.addEventListener('resize', syncHudInsets);
 showMenu();
 if (params.has('level')) startPlacement(LEVELS[+params.get('level') - 1]);
 requestAnimationFrame(loop);
