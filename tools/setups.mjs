@@ -45,4 +45,24 @@ export const SETUPS = {
     ], strikes: [{ x: 19, y: 7, time: 30 }, { x: 15.5, y: 3.5, time: 15 }] },
     fordOnly: { units: Array.from({ length: 10 }, (_, i) => U('rifle', 6 + (i % 2), 3 + i, 'advance')) },
   },
+  5: {
+    sensible: { units: [
+      U('tank', 3, 7, 'advance'), U('rifle', 4, 5, 'advance'), U('rifle', 4, 6, 'advance'), U('rifle', 4, 9, 'advance'),
+      U('rifle', 5, 8, 'advance'), U('mg', 3, 8, 'advance'), U('sniper', 2, 4, 'advance'), U('at', 3, 6, 'advance'),
+      U('mortar', 2, 8),
+    ], strikes: [{ x: 17, y: 6.5, time: 25 }] },
+  },
+  6: {
+    sensible: { units: [
+      U('tank', 6, 7), U('mg', 4, 5), U('sniper', 3, 4), U('at', 5, 6), U('at', 5, 8),
+      U('rifle', 3, 6), U('rifle', 3, 8), U('rifle', 6, 5),
+    ], strikes: [{ x: 20, y: 7.5, time: 18 }] },
+  },
+  7: {
+    sensible: { units: [
+      U('tank', 5, 4, 'advance'), U('tank', 6, 4, 'advance'), U('rifle', 4, 3, 'advance'), U('rifle', 4, 4, 'advance'),
+      U('rifle', 4, 5, 'advance'), U('rifle', 5, 5, 'advance'), U('at', 3, 4, 'advance'), U('mg', 2, 4, 'advance'),
+      U('sniper', 2, 3, 'advance'), U('mortar', 1, 7, 'hold'),
+    ], strikes: [{ x: 19, y: 6, time: 50 }, { x: 20, y: 5, time: 85 }] },
+  },
 };

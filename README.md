@@ -12,7 +12,7 @@ python3 -m http.server 8765
 (Opening `index.html` straight from disk does not work because browsers block ES modules on `file://`.)
 
 ## How it works
-1. Pick a level. You see the map, the **green deploy zone** and the **yellow objective**.
+1. The campaign map is Fox Company's road from Normandy to the Scheldt. Tap the current city, read the briefing, then deploy. Cleared cities stay open. A war chest of supply (40 per star, up to +200) is added to later cities.
 2. Tap a unit card, then tap a tile in the deploy zone. Tap a **house** to put infantry inside (cover 60%, +1 range, +vision).
 3. Tap a placed unit to give it an order: **Hold, Advance, Flank L/R, Ambush**. Tap an empty tile to move it.
 4. **Draw route**: with a unit selected, press Draw route and tap tiles. The line follows ground that unit can walk (forest and hills are slow, water and mountains are blocked, tanks cannot enter rocks or buildings). Clear or undo a route any time. With no route, the unit uses its order automatically.
@@ -27,11 +27,14 @@ The enemy picks one of 3–4 plans per level at random (for example a frontal as
 - Desktop: left-drag rotates, right-drag pans, the mouse wheel zooms, click places, selects, or adds a waypoint. Esc deselects, Delete removes the selected unit, and keys 0/1/2/4/8 set the battle speed. Shift+click adds to the selection during a battle.
 - Mobile: one finger rotates, two fingers pan and zoom, tap places, selects, or adds a waypoint. Use Add to select more than one unit. A drag does not lay a waypoint.
 
-## Levels
-1. Hold the Village (defend). Field, forest, a village with houses and sandbags. Includes a tutorial.
-2. Take Hill 112 (conquer). Hills, a hilltop, rocky peaks, a forest approach.
-3. Hold the Square (defend). A dense city: snipers and MGs in buildings against tanks.
-4. River Crossing (conquer). A river with two bridges and a slow, exposed ford, and a town on the far bank.
+## The road
+1. Sainte-Mère (defend) — hold the village. Includes a tutorial.
+2. Hill 112 (conquer) — take the crest.
+3. Caen (defend) — hold the square.
+4. The Orne (conquer) — cross the river.
+5. Falaise (conquer) — break the gap.
+6. Antwerp (defend) — hold the docks.
+7. Walcheren (conquer) — the causeway finale.
 
 ## Code
 - `js/data.js`: terrain and unit stats.

@@ -1,6 +1,7 @@
 // Game flow + UI: level select -> placement -> battle -> results.
 import { TERRAIN, UNITS, ABILITIES, ORDERS, BATTLE_ORDERS, AIR_TIMES } from './data.js';
 import { LEVELS } from './levels.js';
+import { CAMPAIGN, CITIES } from './campaign.js';
 import * as SIM from './sim.js';
 import { View, SURF, BUILDING_H } from './render.js';
 
@@ -10,9 +11,28 @@ const params = new URLSearchParams(location.search);
 
 // ---------- progress ----------
 function loadProgress() {
-  try { return { unlocked: 1, stars: {}, tutorialDone: false, ...JSON.parse(localStorage.getItem(SAVE_KEY) || '{}') }; }
-  catch { return { unlocked: 1, stars: {}, tutorialDone: false }; }
+  let raw = {};
+  try { raw = JSON.parse(localStorage.getItem(SAVE_KEY) || '{}'); } catch { raw = {}; }
+  const p = { unlocked: 1, stars: {}, tutorialDone: false, campaign: false, ...raw };
+  if (!raw.campaign) {
+    const unlocked = raw.unlocked || 1;
+    for (let id = 1; id < unlocked && id <= 4; id++) if (!p.stars[id]) p.stars[id] = p.stars[id] || 1;
+    p.campaign = true;
+  }
+  return p;
 }
+function cityCleared(id) { return (progress.stars[id] || 0) > 0; }
+function currentCity() { return LEVELS.find(lv => !cityCleared(lv.id)) || null; }
+function cityUnlocked(id) {
+  const cur = currentCity();
+  return !cur || id <= cur.id;
+}
+function supplyBonus(id) {
+  let stars = 0;
+  for (const lv of LEVELS) if (lv.id < id) stars += progress.stars[lv.id] || 0;
+  return Math.min(200, stars * 40);
+}
+function purse(lv) { return lv.budget + supplyBonus(lv.id); }
 function saveProgress() { localStorage.setItem(SAVE_KEY, JSON.stringify(progress)); }
 let progress = loadProgress();
 if (params.has('unlockall')) { progress.unlocked = LEVELS.length; }
@@ -25,21 +45,67 @@ window.__game = G; // test hook
 function showMenu() {
   G.mode = 'menu';
   $('menu').classList.remove('hidden'); $('hud').classList.add('hidden'); $('result').classList.add('hidden');
-  const list = $('levelList'); list.innerHTML = '';
-  for (const lv of LEVELS) {
-    const b = document.createElement('button');
-    b.className = 'lv-card';
-    const st = progress.stars[lv.id] || 0;
-    const locked = lv.id > progress.unlocked;
-    b.disabled = locked;
-    b.innerHTML = `<div class="num">Level ${lv.id}${locked ? ' · 🔒 locked' : ''}</div><div class="nm">${lv.name}</div>
-      <div class="mode ${lv.mode}">${lv.mode === 'defend' ? '🛡 Defend' : '⚔ Conquer'}</div>
-      <div class="st">${'★'.repeat(st)}<span style="color:#555">${'★'.repeat(3 - st)}</span></div>`;
-    b.onclick = () => startPlacement(lv);
-    b.dataset.level = lv.id;
-    list.appendChild(b);
-  }
+  $('briefing').classList.add('hidden');
+  $('levelList').classList.remove('hidden');
+  renderCampaign();
   if (G.level) { view.buildLevel(G.level); } else { view.buildLevel(LEVELS[0]); view.setOverlays(LEVELS[0], false); }
+}
+function renderCampaign() {
+  const list = $('levelList');
+  const cur = currentCity();
+  const pts = LEVELS.map(lv => `${CITIES[lv.id].x},${CITIES[lv.id].y}`).join(' ');
+  const travelled = [];
+  for (let i = 1; i < LEVELS.length; i++) {
+    if (cityUnlocked(LEVELS[i].id)) {
+      const a = CITIES[LEVELS[i - 1].id], b = CITIES[LEVELS[i].id];
+      travelled.push(`<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" class="road-done"/>`);
+    }
+  }
+  list.innerHTML = `<div class="camp-head"><b>${CAMPAIGN.company}</b> · ${CAMPAIGN.commander}<div class="camp-intro">${CAMPAIGN.intro}</div></div>
+    <div id="campMap">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="100" height="100" fill="#6f8f55"/>
+        <path d="M0,0 L18,0 L28,18 L12,34 L0,28 Z" fill="#3d7ea6"/>
+        <path d="M0,70 L16,78 L8,100 L0,100 Z" fill="#3d7ea6"/>
+        <path d="M70,82 L88,76 L100,88 L100,100 L62,100 Z" fill="#3d7ea6"/>
+        <polyline points="${pts}" class="road"/>
+        ${travelled.join('')}
+      </svg>
+      ${LEVELS.map(lv => {
+        const c = CITIES[lv.id];
+        const done = cityCleared(lv.id);
+        const state = done ? 'done' : (cur && cur.id === lv.id ? 'now' : 'locked');
+        const stars = progress.stars[lv.id] || 0;
+        return `<button type="button" class="city lv-card ${state}" data-level="${lv.id}" style="left:${c.x}%;top:${c.y}%">
+          <span class="cdot">${done ? '★' : lv.id}</span><span class="cname">${lv.name}</span>
+          ${done ? `<span class="cstars">${'★'.repeat(stars)}</span>` : ''}
+        </button>`;
+      }).join('')}
+    </div>
+    <p id="campNote" class="camp-note">${cur ? `Next: ${cur.name}` : 'The road north is finished.'}</p>`;
+  list.querySelectorAll('.city').forEach(b => b.onclick = () => openCity(LEVELS.find(l => l.id === +b.dataset.level)));
+}
+function openCity(lv) {
+  if (!cityUnlocked(lv.id)) {
+    const prev = LEVELS.find(l => l.id === lv.id - 1);
+    $('campNote').textContent = prev ? `The road is closed. Clear ${prev.name} first.` : 'Not yet.';
+    return;
+  }
+  if (params.has('notut')) { startPlacement(lv); return; }
+  showBrief(lv);
+}
+function showBrief(lv) {
+  const c = CITIES[lv.id];
+  const bonus = supplyBonus(lv.id);
+  $('levelList').classList.add('hidden');
+  $('briefing').classList.remove('hidden');
+  $('briefing').innerHTML = `<div class="brief-kicker">${c.date} · ${c.region}</div><h2>${lv.name}</h2>
+    <p>${c.briefing}</p>
+    <p class="brief-obj"><b>On the field:</b> ${lv.brief}</p>
+    ${bonus ? `<p class="brief-chest">War chest: +${bonus} supply from earlier victories.</p>` : '<p class="brief-chest">War chest: nothing saved yet. Stars on a cleared city add supply later.</p>'}
+    <div class="res-btns"><button type="button" class="ghost" id="briefBack">Map</button><button type="button" class="primary" id="briefGo">Deploy</button></div>`;
+  $('briefBack').onclick = () => { $('briefing').classList.add('hidden'); $('levelList').classList.remove('hidden'); };
+  $('briefGo').onclick = () => { $('briefing').classList.add('hidden'); $('levelList').classList.remove('hidden'); startPlacement(lv); };
 }
 $('resetProgress').onclick = (e) => { e.preventDefault(); if (confirm('Reset all progress?')) { localStorage.removeItem(SAVE_KEY); progress = loadProgress(); showMenu(); } };
 
@@ -148,11 +214,11 @@ function tapTile(x, y) {
   if (P.card && UNITS[P.card]) {
     if (existing) { P.sel = existing.uid; P.card = null; refreshPlacement(); return; }
     const err = validSpot(P.card, x, y); if (err) return toast(err);
-    if (spent() + UNITS[P.card].cost > lv.budget) return toast('Not enough budget.');
+    if (spent() + UNITS[P.card].cost > purse(lv)) return toast('Not enough budget.');
     const u = { uid: P.uid++, type: P.card, x: x + 0.5, y: y + 0.5, order: P.card === 'at' ? 'ambush' : 'hold', route: [] };
     if (lv.mode === 'conquer' && !['mortar', 'sniper'].includes(P.card)) u.order = 'advance';
     P.units.push(u);
-    if (spent() + UNITS[P.card].cost > lv.budget) P.card = null;
+    if (spent() + UNITS[P.card].cost > purse(lv)) P.card = null;
     refreshPlacement();
     if (G.tut) tutEvent('placed', u);
     return;
@@ -247,10 +313,10 @@ function refreshPlacement() {
   document.querySelectorAll('#palette .card').forEach(b => {
     const k = b.dataset.card;
     b.classList.toggle('sel', P.card === k);
-    if (UNITS[k]) b.disabled = spent() + UNITS[k].cost > lv.budget;
+    if (UNITS[k]) b.disabled = spent() + UNITS[k].cost > purse(lv);
     else { const left = abilityLeft(k); b.querySelector('.cnt').textContent = '×' + left; b.disabled = left <= 0; }
   });
-  $('budget').textContent = `💰 ${lv.budget - spent()} / ${lv.budget}`;
+  $('budget').textContent = `💰 ${purse(lv) - spent()} / ${purse(lv)}`;
   $('btnStart').disabled = P.units.length === 0;
   // meshes for player units
   const keep = new Set();
@@ -712,24 +778,27 @@ function showResult(r) {
   if (G.mode !== 'battle') return;
   G.mode = 'result';
   const lv = G.level;
+  const story = CITIES[lv.id];
   if (r.won) {
     progress.stars[lv.id] = Math.max(progress.stars[lv.id] || 0, r.stars);
-    progress.unlocked = Math.max(progress.unlocked, Math.min(LEVELS.length, lv.id + 1));
+    progress.unlocked = Math.max(progress.unlocked || 1, Math.min(LEVELS.length, lv.id + 1));
+    progress.campaign = true;
     saveProgress();
   }
   $('orderBar').classList.add('hidden');
   $('result').classList.remove('hidden');
-  $('resTitle').textContent = r.won ? '🏆 Victory!' : '💀 Defeat';
+  $('resTitle').textContent = r.won ? '🏆 Victory' : '💀 Defeat';
   $('resStars').innerHTML = [1, 2, 3].map(i => `<span class="${i <= r.stars ? '' : 'off'}">★</span>`).join('');
-  $('resReason').textContent = r.reason;
-  $('resStats').innerHTML = `Enemy plan was: <b>${r.plan}</b><br>Battle time: ${Math.round(r.time)}s<br>
+  $('resReason').textContent = r.won ? story.debrief : story.loss;
+  $('resStats').innerHTML = `${r.reason}<br>Enemy plan was: <b>${r.plan}</b><br>Battle time: ${Math.round(r.time)}s<br>
     Your units lost: ${r.lost} of ${r.playerUnits} · Enemy units destroyed: ${r.kills} of ${r.enemyUnits}<br>
     Force strength left: ${Math.round(r.survived * 100)}% <span style="opacity:.7">(★★★ ≥ 50%, ★★ ≥ 20%)</span>` +
-    (r.won ? '' : '<br><span style="opacity:.85">Tip: the enemy may pick a different plan next time. Use cover, buildings and the right counters.</span>');
-  const next = LEVELS.find(l => l.id === lv.id + 1);
-  $('resNext').classList.toggle('hidden', !(r.won && next));
-  $('resNext').onclick = () => startPlacement(next);
+    (r.won && supplyBonus(lv.id + 1) ? `<br>War chest for the next city: +${supplyBonus(lv.id + 1)} supply.` : '');
+  $('resNext').classList.toggle('hidden', !r.won);
+  $('resNext').textContent = currentCity() ? 'Campaign map' : 'Campaign complete';
+  $('resNext').onclick = () => showMenu();
   $('resRetry').onclick = () => startPlacement(lv, true);
+  $('resMenu').textContent = 'Map';
   $('resMenu').onclick = () => showMenu();
 }
 
