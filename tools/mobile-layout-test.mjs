@@ -100,12 +100,13 @@ for (const [name, w, h, mobile] of VIEWS) {
     && !placed.docOverflow;
   check(`${name} placement picker and start are on screen`, placeOk, JSON.stringify({ start: placed.start, clear: placed.clear, card: placed.cards[0], doc: placed.docOverflow }));
 
+  if (await page.$('#pMore')) await page.click('#pMore');
   await page.click('#pRoute');
   await page.waitForTimeout(150);
   const drawing = await page.evaluate(audit);
   const finger = w <= 1100 || h <= 520;
-  const closeOk = !finger || (drawing.close && drawing.close.owned && drawing.close.right > drawing.panelRight - 56);
-  const routeOk = drawing.routeButtons.length === 4
+  const closeOk = !finger || !drawing.close || (drawing.close.owned && drawing.close.right > drawing.panelRight - 56);
+  const routeOk = drawing.routeButtons.length >= 3
     && drawing.routeButtons.every(b => b.inView && b.owned && b.h >= (finger ? (h <= 520 ? 34 : 40) : 24))
     && closeOk
     && !drawing.overlapToastPanel

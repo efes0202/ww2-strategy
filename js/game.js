@@ -99,11 +99,13 @@ function buildPalette() {
   }
 }
 
+function phoneLayout() { return window.innerWidth <= 1100 || window.innerHeight <= 520; }
 function selectCard(k) {
   const P = G.place;
   P.card = P.card === k ? null : k;
   P.sel = null;
   P.routeMode = false;
+  P.phoneMore = false;
   refreshPlacement();
   if (G.tut) tutEvent('card');
 }
@@ -317,9 +319,58 @@ function placeMesh(g, x, y, garrison) {
   g.scale.setScalar(garrison ? 0.85 : (g.userData.type === 'sniper' ? 1.05 : 0.95));
 }
 
+function wireUnitActions(selU) {
+  panelQuery('[data-order]').forEach(b => b.onclick = () => { selU.order = b.dataset.order; G.place.phoneMore = false; refreshPlacement(); if (G.tut) tutEvent('order'); });
+  const route = $('pRoute');
+  if (route) route.onclick = () => { G.place.routeMode = !G.place.routeMode; G.place.phoneMore = false; if (G.place.routeMode && !phoneLayout()) toast('Tap the map to lay waypoints. Drag to move the camera.'); refreshPlacement(); if (G.tut) tutEvent('route'); };
+  const undo = $('pUndo'); if (undo) undo.onclick = () => { if (selU.route) selU.route.pop(); refreshPlacement(); };
+  const clear = $('pClearRoute'); if (clear) clear.onclick = () => { selU.route = []; refreshPlacement(); };
+  const remove = $('pRemove'); if (remove) remove.onclick = () => { G.place.units = G.place.units.filter(u => u !== selU); G.place.sel = null; G.place.routeMode = false; refreshPlacement(); };
+}
+function panelQuery(sel) { return [...$('panel').querySelectorAll(sel)]; }
+function orderButtons(selU) {
+  return Object.entries(ORDERS).map(([k, o]) => `<button class="ghost ${selU.order === k ? 'sel' : ''}" data-order="${k}" title="${o.desc}">${o.name}</button>`).join('');
+}
+function renderPhonePanel(P, selU) {
+  const panel = $('panel');
+  panel.classList.add('phone-bar');
+  if (P.phoneMore) panel.classList.add('phone-open');
+  if (P.card && UNITS[P.card]) {
+    const d = UNITS[P.card];
+    panel.innerHTML = `<div class="phone-line"><span class="phone-title">${d.icon} ${d.name} · tap the green zone or a house</span><button type="button" class="ghost" id="pInfo">${P.phoneMore ? 'Hide' : 'Info'}</button><button type="button" class="ghost" id="pClose">✕</button></div><div class="phone-more ${P.phoneMore ? '' : 'hidden'}">${d.desc}${unitStatsHtml(P.card)}</div>`;
+    $('pInfo').onclick = () => { P.phoneMore = !P.phoneMore; renderPanel(); };
+  } else if (P.card) {
+    const a = ABILITIES[P.card];
+    panel.innerHTML = `<div class="phone-line"><span class="phone-title">${a.icon} ${a.name} · tap the map</span><button type="button" class="ghost" id="pInfo">${P.phoneMore ? 'Hide' : 'Info'}</button><button type="button" class="ghost" id="pClose">✕</button></div><div class="phone-more ${P.phoneMore ? '' : 'hidden'}">${a.desc}</div>`;
+    $('pInfo').onclick = () => { P.phoneMore = !P.phoneMore; renderPanel(); };
+  } else if (selU && P.routeMode) {
+    const n = (selU.route && selU.route.length) || 0;
+    panel.innerHTML = `<div class="phone-line"><span class="phone-title">Drawing route · ${n} · tap tiles, drag moves the camera</span><button type="button" class="ghost" id="pUndo">Undo</button><button type="button" class="ghost" id="pClearRoute">Clear</button><button type="button" class="ghost sel" id="pRoute">Done</button></div>`;
+    wireUnitActions(selU);
+  } else if (selU) {
+    const d = UNITS[selU.type];
+    panel.innerHTML = `<div class="phone-line"><span class="phone-title">${d.icon} ${d.name} · ${ORDERS[selU.order].name}</span><button type="button" class="ghost" id="pMore">${P.phoneMore ? 'Hide' : 'Orders'}</button><button type="button" class="ghost" id="pClose">✕</button></div><div class="phone-more ${P.phoneMore ? '' : 'hidden'}"><div class="orders">${orderButtons(selU)}</div><div class="orders"><button type="button" class="ghost" id="pRoute">Draw route</button><button type="button" class="ghost" id="pUndo">Undo</button><button type="button" class="ghost" id="pClearRoute">Clear route</button><button type="button" class="ghost" id="pRemove">Remove (+${d.cost})</button></div>${unitStatsHtml(selU.type)}</div>`;
+    $('pMore').onclick = () => { P.phoneMore = !P.phoneMore; renderPanel(); };
+    wireUnitActions(selU);
+  } else if (typeof P.sel === 'string' && P.sel.startsWith('strike')) {
+    const i = +P.sel.slice(6), s = P.strikes[i];
+    panel.innerHTML = `<div class="phone-line"><span class="phone-title">✈️ Air strike · ${s.time}s</span><button type="button" class="ghost" id="pMore">${P.phoneMore ? 'Hide' : 'Time'}</button><button type="button" class="ghost" id="pClose">✕</button></div><div class="phone-more ${P.phoneMore ? '' : 'hidden'}"><div class="orders">${AIR_TIMES.map(t => `<button class="ghost ${s.time === t ? 'sel' : ''}" data-time="${t}">${t}s</button>`).join('')}</div><button type="button" class="ghost" id="pRemove">Cancel strike</button></div>`;
+    $('pMore').onclick = () => { P.phoneMore = !P.phoneMore; renderPanel(); };
+    panelQuery('[data-time]').forEach(b => b.onclick = () => { s.time = +b.dataset.time; P.phoneMore = false; refreshPlacement(); });
+    $('pRemove').onclick = () => { P.strikes.splice(i, 1); P.sel = null; refreshPlacement(); };
+  }
+  panel.classList.remove('hidden');
+  const c = $('pClose'); if (c) c.onclick = () => { P.card = null; P.sel = null; P.routeMode = false; P.phoneMore = false; refreshPlacement(); };
+  syncHudInsets();
+}
 function renderPanel() {
   const P = G.place, panel = $('panel');
+  panel.classList.remove('phone-bar', 'phone-open');
   const selU = P.units.find(u => u.uid === P.sel);
+  if (phoneLayout() && (P.card || selU || (typeof P.sel === 'string' && P.sel.startsWith('strike')))) {
+    renderPhonePanel(P, selU);
+    return;
+  }
   if (P.card && UNITS[P.card]) {
     const d = UNITS[P.card];
     panel.innerHTML = `<button class="ghost panel-close" id="pClose">✕</button><h3>${d.icon} ${d.name} · ${d.cost}</h3>
@@ -343,11 +394,7 @@ function renderPanel() {
       <div class="desc">${P.routeMode ? 'Tap tiles to add waypoints. Drag still moves the camera. The line follows ground this unit can walk. Forest, rocks and hills slow it; water, mountains and (for tanks) rocks are blocked.' : 'No route: the order above is automatic. Tap an empty tile to move this unit (that clears its route).'}</div>
       ${unitStatsHtml(selU.type)}
       <button class="ghost" id="pRemove">🗑 Remove (+${d.cost})</button>`;
-    panel.querySelectorAll('[data-order]').forEach(b => b.onclick = () => { selU.order = b.dataset.order; refreshPlacement(); if (G.tut) tutEvent('order'); });
-    $('pRoute').onclick = () => { P.routeMode = !P.routeMode; if (P.routeMode) toast('Tap the map to lay waypoints. Drag to move the camera.'); refreshPlacement(); if (G.tut) tutEvent('route'); };
-    $('pUndo').onclick = () => { if (selU.route) selU.route.pop(); refreshPlacement(); };
-    $('pClearRoute').onclick = () => { selU.route = []; refreshPlacement(); };
-    $('pRemove').onclick = () => { P.units = P.units.filter(u => u !== selU); P.sel = null; P.routeMode = false; refreshPlacement(); };
+    wireUnitActions(selU);
   } else if (typeof P.sel === 'string' && P.sel.startsWith('strike')) {
     const i = +P.sel.slice(6), s = P.strikes[i];
     panel.innerHTML = `<button class="ghost panel-close" id="pClose">✕</button><h3>✈️ Air Strike</h3><div class="desc">${ABILITIES.air.desc}</div>

@@ -166,27 +166,21 @@ details summary { cursor: pointer; opacity: .8; margin: 4px 0; font-size: 12px; 
 }
 
 @media (max-height: 520px) and (min-width: 700px) {
-  #panel {
-    top: 44px; left: auto; right: 8px;
-    width: min(300px, 42vw);
-    bottom: calc(var(--bottom-h, 120px) + 6px);
-    max-height: none;
-  }
-  #panel .desc, #panel details { display: none; }
-  #panel { padding: 6px 8px; }
-  #panel h3 { margin: 0 0 2px; font-size: 14px; }
-  #panel .orders { margin: 2px 0; }
-  #panel .orders button {
-    flex: 1 1 18%; min-height: 34px; padding: 4px 2px; font-size: 11px; white-space: nowrap;
-  }
-  #panel > button { min-height: 34px; padding: 4px 8px; }
-  #intelBox { max-width: 46vw; right: auto; }
-  #toast {
-    right: calc(min(300px, 42vw) + 16px);
-    bottom: calc(var(--bottom-h, 120px) + 8px);
-  }
+  #intelBox { max-width: 52vw; right: auto; }
   #orderBar button, #battleBar button, #actions button { min-height: 40px; }
 }
+#panel.phone-bar {
+  left: 8px; right: 8px; top: auto; width: auto;
+  bottom: calc(var(--bottom-h, 140px) + 6px);
+  max-height: none; padding: 6px 8px; display: block; overflow: visible;
+}
+#panel.phone-bar.phone-open { max-height: min(38vh, 280px); overflow: auto; }
+.phone-line { display: flex; align-items: center; gap: 6px; }
+.phone-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 700; line-height: 1.25; }
+#panel.phone-bar .phone-line button { min-height: 40px; min-width: 44px; padding: 6px 8px; font-size: 13px; flex: 0 0 auto; }
+#panel.phone-bar .panel-close { position: static; float: none; width: auto; }
+#panel.phone-bar .phone-more { margin-top: 6px; }
+#panel.phone-bar .orders button { min-height: 40px; }
 @media (max-width: 420px) {
   .card { width: 64px; min-height: 60px; font-size: 11px; }
 }
